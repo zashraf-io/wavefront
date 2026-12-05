@@ -89,7 +89,6 @@ def test_start_equals_goal():
     value_map = np.asarray(value_map)
     
     assert trajectory == [[6, 6]], f"expected [[6,6]], got {trajectory}"
-    # Bug #2 Fix: Goal in value_map retains its '2' marker per PDF
     assert value_map[5, 5] == 2, "goal distance must retain its '2' marker"
     print("[PASS] start == goal")
 
@@ -132,13 +131,11 @@ def test_uint8_overflow():
     goal = (rows - 2, cols - 2)  # 0-indexed (298, 298) -> 1-indexed (299, 299)
     
     grid = _open_grid(rows, cols, goal=goal)
-    # Bug #3 Fix: Cast to uint8 so we actually test the intended input type
     grid = np.array(grid, dtype=np.uint8)
     
     value_map, _ = planner(grid, 2, 2)  # 0-indexed (1,1) -> 1-indexed (2,2)
     value_map = np.asarray(value_map)
 
-    # Bug #3 Fix: 8-connected (Chebyshev) distance + 2 for the goal marker
     max_expected = max(goal[0] - 1, goal[1] - 1) + 2
     
     if value_map.dtype == np.uint8 and max_expected > 255:
@@ -166,11 +163,9 @@ def run_stress_benchmarks(sizes=(20, 30, 40, 50, 75, 100, 125, 150, 200, 250, 30
     print(f"{'rows':>5} {'cols':>5} {'cells':>8} {'best(s)':>10} {'mean(s)':>10}")
     
     for n in sizes:
-        # Bug #4 Fix: pass goal to _open_grid
         goal = (n - 2, n - 2)
         grid = _open_grid(n, n, goal=goal)
         
-        # Bug #4 Fix: start at (2,2) 1-indexed because (1,1) is a border wall
         start = (2, 2)
         
         times = []
