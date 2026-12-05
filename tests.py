@@ -5,10 +5,8 @@ Member 4: verification tests and stress benchmarks
 import time
 import csv
 import numpy as np
-import pytest
 
 from planner import planner
-# from visualize import load_maze_mat  # keep if you use .mat mazes elsewhere
 
 # ----------------------------------------------------------------------------
 # Reference fixtures (the page-1 / page-2 sample)
@@ -53,14 +51,12 @@ EXPECTED_TRAJECTORY = [
     [7, 17], [6, 17], [5, 17], [4, 17], [3, 18],
 ]
 
-START = (13, 2)  # (row, col) matching EXPECTED_TRAJECTORY[0]
-
 
 # ----------------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------------
 def _open_grid(rows, cols, walls=None, goal=(None, None)):
-    """Build a grid: 1 = wall border, 0 = free. Optional interior walls + goal=2."""
+    """Build a 1-indexed grid: 1 = wall border, 0 = free. Optional interior walls + goal=2."""
     g = np.ones((rows, cols), dtype=int)
     g[1:-1, 1:-1] = 0
     if walls:
@@ -71,28 +67,11 @@ def _open_grid(rows, cols, walls=None, goal=(None, None)):
     return g.tolist()
 
 
-def _find_goal(grid):
-    for r, row in enumerate(grid):
-        for c, v in enumerate(row):
-            if v == 2:
-                return (r, c)
-    return (len(grid) - 2, len(grid[0]) - 2)  # default free corner
-
-
-def _is_numpy_uint8_overflowing(value_map):
-    """True if value_map is uint8 AND any expected distance would exceed 255."""
-    if not isinstance(value_map, np.ndarray):
-        return False
-    if value_map.dtype != np.uint8:
-        return False
-    return True  # caller decides; see test below
-
-
 # ----------------------------------------------------------------------------
 # 1. Reference sample
 # ----------------------------------------------------------------------------
 def test_sample_map():
-    value_map, trajectory = planner(SAMPLE_MAP, *START)
+    value_map, trajectory = planner(SAMPLE_MAP, 13, 2)
     assert np.array_equal(np.asarray(value_map), np.asarray(EXPECTED_VALUE_MAP)), \
         "value_map mismatch on 14x20 sample"
     assert trajectory == EXPECTED_TRAJECTORY, "trajectory mismatch on 14x20 sample"
@@ -103,44 +82,44 @@ def test_sample_map():
 # 2. Edge cases
 # ----------------------------------------------------------------------------
 def test_start_equals_goal():
-    """Path is a single cell; distance at goal is 0."""
+    """Path is a single cell; distance at goal is 2 (free space is 0, goal is 2)."""
+    # 1-indexed: goal at (5, 5) in 0-indexed array is passed as (6, 6)
     grid = _open_grid(10, 10, goal=(5, 5))
-    value_map, trajectory = planner(grid, 5, 5)
+    value_map, trajectory = planner(grid, 6, 6)
     value_map = np.asarray(value_map)
-    assert trajectory == [[5, 5]], f"expected [[5,5]], got {trajectory}"
-    assert value_map[5, 5] == 0, "goal distance must be 0"
+    
+    assert trajectory == [[6, 6]], f"expected [[6,6]], got {trajectory}"
+    # Bug #2 Fix: Goal in value_map retains its '2' marker per PDF
+    assert value_map[5, 5] == 2, "goal distance must retain its '2' marker"
     print("[PASS] start == goal")
 
 
 def test_wall_start_raises_or_returns_empty():
-    """
-    Contract choice: a start on a wall is illegal.
-    Accept EITHER an exception OR an empty trajectory, but not a bogus path.
-    """
+    """Start on a wall is illegal."""
     grid = _open_grid(8, 8, goal=(1, 1))
-    grid[3][3] = 1  # start cell is a wall
+    grid[3][3] = 1  # 0-indexed wall
+    
     try:
-        value_map, trajectory = planner(grid, 3, 3)
+        # 1-indexed: (3,3) in 0-indexed is (4,4)
+        value_map, trajectory = planner(grid, 4, 4)
     except (ValueError, IndexError, RuntimeError):
         print("[PASS] wall start -> exception (acceptable)")
         return
+        
     assert trajectory == [], f"wall start must not produce a path, got {trajectory}"
     print("[PASS] wall start -> empty trajectory")
 
 
 def test_unreachable_start():
-    """
-    Start is free but enclosed by walls, goal elsewhere.
-    Expect: value_map[start] == 0 (unvisited) and empty trajectory.
-    Some planners use -1/255 for 'unreachable' — accept any of {0, -1, 255}
-    but the *trajectory* MUST be empty.
-    """
+    """Start is free but enclosed by walls."""
     grid = _open_grid(9, 9, goal=(1, 1))
-    # box the start at (7,7) with walls (keep it 1 cell enclosed)
+    # Box the start at 0-indexed (7,7) which is 1-indexed (8,8)
     for r, c in [(6, 6), (6, 7), (6, 8), (7, 6), (7, 8), (8, 6), (8, 7), (8, 8)]:
         grid[r][c] = 1
-    value_map, trajectory = planner(grid, 7, 7)
+        
+    value_map, trajectory = planner(grid, 8, 8)
     value_map = np.asarray(value_map)
+    
     assert trajectory == [], f"unreachable start must yield empty path, got {trajectory}"
     assert value_map[7, 7] in (0, -1, 255), \
         f"unreachable cell marker should be 0/-1/255, got {value_map[7, 7]}"
@@ -148,36 +127,30 @@ def test_unreachable_start():
 
 
 def test_uint8_overflow():
-    """
-    A 40x40 open grid has max BFS distance ~ 2*(40-2) ~ 76 < 255, so force it:
-    a 300x300 open grid has max distance ~ 596, which overflows uint8.
-
-    Contract: planner must either (a) return a wider dtype, or (b) saturate.
-    We flag overflow explicitly so the team can decide.
-    """
+    """Tests planner with uint8 array input on a large grid."""
     rows = cols = 300
-    goal = (rows - 2, cols - 2)
+    goal = (rows - 2, cols - 2)  # 0-indexed (298, 298) -> 1-indexed (299, 299)
+    
     grid = _open_grid(rows, cols, goal=goal)
-    value_map, _ = planner(grid, 1, 1)
+    # Bug #3 Fix: Cast to uint8 so we actually test the intended input type
+    grid = np.array(grid, dtype=np.uint8)
+    
+    value_map, _ = planner(grid, 2, 2)  # 0-indexed (1,1) -> 1-indexed (2,2)
     value_map = np.asarray(value_map)
 
-    max_expected = (rows - 2) + (cols - 2)  # Manhattan bound on open grid
+    # Bug #3 Fix: 8-connected (Chebyshev) distance + 2 for the goal marker
+    max_expected = max(goal[0] - 1, goal[1] - 1) + 2
+    
     if value_map.dtype == np.uint8 and max_expected > 255:
-        # If saturated, the max value will be 255 and monotonicity breaks.
-        assert value_map.max() <= 255, "uint8 cannot exceed 255 — dtype bug"
-        # A correct uint8 planner should saturate, not wrap. Detect wrap:
-        # corner (goal) must be 0; start must be >= 0; and no cell adjacent to
-        # goal may have a huge jump that indicates wrap-around.
-        assert value_map[goal] == 0, "goal must be 0 even under saturation"
-        # If wrapping happened we'd see e.g. 255 -> 0 -> 1 -> ... ; detect by
-        # checking a known monotone chain from goal back to start along a row:
+        assert value_map.max() <= 255, "uint8 cannot exceed 255"
+        assert value_map[goal] == 2, "goal must be 2 even under saturation"
+        
         r = goal[0]
         chain = value_map[r, 1:goal[1] + 1]
         if np.any(np.diff(chain.astype(int)) > 1):
-            pytest.fail("uint8 wrap-around detected: distances reset — use uint16/int32")
+            raise AssertionError("uint8 wrap-around detected: distances reset — use uint16/int32")
         print("[PASS] uint8 saturates safely (no wrap)")
     else:
-        # wider dtype: distance must be exact
         assert value_map[1, 1] == max_expected, \
             f"expected exact distance {max_expected}, got {value_map[1, 1]}"
         print(f"[PASS] uint8 overflow handled with dtype={value_map.dtype}")
@@ -188,21 +161,24 @@ def test_uint8_overflow():
 # ----------------------------------------------------------------------------
 def run_stress_benchmarks(sizes=(20, 30, 40, 50, 75, 100, 125, 150, 200, 250, 300),
                           repeats=3, out_csv="stress_benchmark.csv"):
-    """
-    Time planner() on square open grids across `sizes`.
-    Returns list of dicts: {rows, cols, cells, seconds_best, seconds_mean}
-    Also writes a CSV for Member 5.
-    """
+    """Time planner() on square open grids across `sizes`."""
     results = []
     print(f"{'rows':>5} {'cols':>5} {'cells':>8} {'best(s)':>10} {'mean(s)':>10}")
+    
     for n in sizes:
-        grid = _open_grid(n, n)
-        start = (1, 1)
+        # Bug #4 Fix: pass goal to _open_grid
+        goal = (n - 2, n - 2)
+        grid = _open_grid(n, n, goal=goal)
+        
+        # Bug #4 Fix: start at (2,2) 1-indexed because (1,1) is a border wall
+        start = (2, 2)
+        
         times = []
         for _ in range(repeats):
             t0 = time.perf_counter()
             planner(grid, *start)
             times.append(time.perf_counter() - t0)
+            
         best, mean = min(times), sum(times) / len(times)
         row = {"rows": n, "cols": n, "cells": n * n,
                "seconds_best": best, "seconds_mean": mean}
@@ -218,10 +194,7 @@ def run_stress_benchmarks(sizes=(20, 30, 40, 50, 75, 100, 125, 150, 200, 250, 30
 
 
 def fit_big_o(results):
-    """
-    Fit seconds_best = a * cells + b (expected linear in area for BFS).
-    Prints R^2 and the fitted slope so Member 5 can quote a number.
-    """
+    """Fit seconds_best = a * cells + b"""
     areas = np.array([r["cells"] for r in results], dtype=float)
     times = np.array([r["seconds_best"] for r in results], dtype=float)
     a, b = np.polyfit(areas, times, 1)
